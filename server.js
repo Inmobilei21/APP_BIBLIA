@@ -35,6 +35,7 @@ function makeStore() {
           PRIMARY KEY (book, chapter))`);
         await pool.query('ALTER TABLE texts ADD COLUMN IF NOT EXISTS name TEXT');
         await pool.query("ALTER TABLE comments ADD COLUMN IF NOT EXISTS target TEXT NOT NULL DEFAULT ''");
+        await pool.query("ALTER TABLE posts ADD COLUMN IF NOT EXISTS target TEXT NOT NULL DEFAULT ''");
       },
       async getText(b, c) {
         const { rows } = await pool.query('SELECT verses, name FROM texts WHERE book=$1 AND chapter=$2', [b, c]);
@@ -79,13 +80,13 @@ function makeStore() {
       },
       async listPosts() {
         const { rows } = await pool.query('SELECT * FROM posts ORDER BY book, chapter, verse, created_at');
-        return rows.map(r => ({ id: r.id, book: r.book, chapter: r.chapter, verse: r.verse, name: r.name, text: r.text, createdAt: r.created_at }));
+        return rows.map(r => ({ id: r.id, book: r.book, chapter: r.chapter, verse: r.verse, target: r.target || '', name: r.name, text: r.text, createdAt: r.created_at }));
       },
       async createPost(p) {
         const { rows: [r] } = await pool.query(
-          'INSERT INTO posts (id, book, chapter, verse, name, text) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *',
-          [crypto.randomUUID(), p.book, p.chapter, p.verse, p.name, p.text]);
-        return { id: r.id, book: r.book, chapter: r.chapter, verse: r.verse, name: r.name, text: r.text, createdAt: r.created_at };
+          'INSERT INTO posts (id, book, chapter, verse, target, name, text) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *',
+          [crypto.randomUUID(), p.book, p.chapter, p.verse, p.target || '', p.name, p.text]);
+        return { id: r.id, book: r.book, chapter: r.chapter, verse: r.verse, target: r.target || '', name: r.name, text: r.text, createdAt: r.created_at };
       },
       async list() {
         const { rows } = await pool.query('SELECT * FROM comments ORDER BY book, chapter, verse, created_at');
@@ -161,7 +162,7 @@ function makeStore() {
       settings[k] = v;
       fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(settingsFile, JSON.stringify(settings));
     },
-    async listPosts() { return [...posts]; },
+    async listPosts() { return posts.map(x => ({ target: '', ...x })); },
     async createPost(p) {
       const it = { id: crypto.randomUUID(), ...p, createdAt: new Date().toISOString() };
       posts.push(it); savePosts(); return it;
@@ -337,9 +338,13 @@ app.get('/api/backup.xlsx', requirePin, wrap(async (req, res) => {
   }));
   sheet('Discusión', [
     { header: 'Libro', key: 'libro', width: 24 }, { header: 'Capítulo', key: 'capitulo', width: 10 },
-    { header: 'Versículo', key: 'vers', width: 10 }, { header: 'Nombre', key: 'nombre', width: 18 },
+    { header: 'Versículo', key: 'vers', width: 10 }, { header: 'Sobre', key: 'sobre', width: 30 }, { header: 'Nombre', key: 'nombre', width: 18 },
     { header: 'Mensaje', key: 'texto', width: 80 }, { header: 'Fecha', key: 'fecha', width: 18, style: { numFmt: 'dd/mm/yyyy hh:mm' } },
-  ], (await store.listPosts()).map(p => ({ libro: bookName(p.book), capitulo: p.chapter, vers: p.verse, nombre: p.name, texto: p.text, fecha: fmt(p.createdAt) })));
+  ], (await store.listPosts()).map(p => ({
+    libro: bookName(p.book), capitulo: p.chapter, vers: p.target ? null : p.verse,
+    sobre: p.target ? `Subtítulo: ${targetText.get(`${p.book}:${p.chapter}:${p.verse}:${p.target}`) || `(antes del v. ${p.verse})`}` : 'Versículo',
+    nombre: p.name, texto: p.text, fecha: fmt(p.createdAt),
+  })));
   const bm = await store.getSetting('bookmark');
   sheet('Marca', [
     { header: 'Libro', key: 'libro', width: 24 }, { header: 'Capítulo', key: 'capitulo', width: 10 },
@@ -410,8 +415,8 @@ app.delete('/api/posts/:id', requirePin, wrap(async (req, res) => {
   await store.deletePosts([p.id]); res.status(204).end();
 }));
 app.delete('/api/posts', requirePin, wrap(async (req, res) => {
-  const b = Number(req.query.book), c = Number(req.query.chapter), v = Number(req.query.verse);
-  const ids = (await store.listPosts()).filter(x => x.book === b && x.chapter === c && x.verse === v).map(x => x.id);
+  const b = Number(req.query.book), c = Number(req.query.chapter), v = Number(req.query.verse), tg = String(req.query.target || '');
+  const ids = (await store.listPosts()).filter(x => x.book === b && x.chapter === c && x.verse === v && (x.target || '') === tg).map(x => x.id);
   await store.deletePosts(ids); res.json({ deleted: ids.length });
 }));
 
@@ -459,7 +464,8 @@ function cleanBlocks(list) {
   const seen = new Set(), out = [];
   for (const b of list) {
     const t = b && b.t, text = String((b && b.text) || '').trim();
-    if (!text || text.length > 5000 || !['v', 'h', 'd'].includes(t)) return null;
+    // un versículo puede quedar vacío (solo el número, p. ej. Lc 17,36); subtítulos y divisiones no
+    if ((!text && t !== 'v') || text.length > 5000 || !['v', 'h', 'd'].includes(t)) return null;
     if (t === 'v') {
       const n = Number(b.n);
       if (!Number.isInteger(n) || n < 1 || n > MAX_VERSE || seen.has(n)) return null;
@@ -509,11 +515,22 @@ app.put('/api/text/:b/:c', wrap(async (req, res) => {
 app.put('/api/text/:b/:c/:n', wrap(async (req, res) => {
   const { b, c } = refParams(req), n = Number(req.params.n);
   if (!validRef(b, c, n)) return res.status(404).json({ error: 'No existe' });
-  const text = String(req.body.text || '').trim();
-  if (!text || text.length > 5000) return res.status(400).json({ error: 'El texto está vacío' });
+  const text = String(req.body.text || '').trim(), tg = String(req.body.target || '');
+  if (text.length > 5000) return res.status(400).json({ error: 'Texto demasiado largo' });
   const doc = await store.getText(b, c);
+  if (tg) {
+    // subtítulo o división: el que va delante del versículo n, en ese orden («t0», «t1»…)
+    if (!text) return res.status(400).json({ error: 'El título no puede quedar vacío' });
+    if (text.length > 300) return res.status(400).json({ error: 'Título demasiado largo' });
+    const keys = targets(doc.blocks); let i = 0, hit = null;
+    for (const x of doc.blocks) if (x.t !== 'v') { if (keys[i] === `${n}:${tg}`) hit = x; i++; }
+    if (!hit) return res.status(404).json({ error: 'Título no encontrado' });
+    hit.text = text;
+    await store.setText(b, c, doc);
+    return res.json(hit);
+  }
   const v = doc.blocks.find(x => x.t === 'v' && x.n === n); if (!v) return res.status(404).json({ error: 'Versículo no encontrado' });
-  v.text = text;
+  v.text = text;   // puede quedar vacío: solo el número
   await store.setText(b, c, doc);
   res.json(v);
 }));
@@ -522,7 +539,7 @@ app.post('/api/posts', wrap(async (req, res) => {
   const v = validate(req.body, false); if (v.error) return res.status(400).json(v);
   const name = String(req.body.name || '').trim().slice(0, 40);
   if (!name) return res.status(400).json({ error: 'Escribe tu nombre' });
-  res.status(201).json(await store.createPost({ book: v.book, chapter: v.chapter, verse: v.verse, name, text: v.text }));
+  res.status(201).json(await store.createPost({ book: v.book, chapter: v.chapter, verse: v.verse, target: v.target, name, text: v.text }));
 }));
 app.get('/api/comments', wrap(async (req, res) => res.json(await store.list())));
 app.post('/api/comments', wrap(async (req, res) => {

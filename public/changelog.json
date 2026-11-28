@@ -1,6 +1,17 @@
 {
   "versions": [
     {
+      "version": "4.16",
+      "date": "2026-11-28",
+      "changes": [
+        "Los títulos (subtítulos y divisiones) tienen las mismas opciones que un versículo: comentario, «Marcar aquí» (marca el versículo que le sigue), «Editar texto», «Compartir» y «Discusión».",
+        "Compartir un título comparte el título con todos los versículos que abarca, hasta el siguiente título.",
+        "Mientras escribes un comentario o editas un texto, pulsar fuera ya no cierra el cuadro ni pierde lo escrito: se sale con «Guardar» o «Cerrar». En la discusión, igual si ya has escrito algo.",
+        "Se pueden dejar versículos vacíos, solo con el número (como Lucas 17,36), tanto en «Editar texto» como en «Editar capítulo».",
+        "PDF: la línea dorada de un comentario es continua aunque tenga varios párrafos."
+      ]
+    },
+    {
       "version": "4.15",
       "date": "2026-11-25",
       "changes": [

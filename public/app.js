@@ -270,6 +270,9 @@
   // ---------- Lector ----------
   const chapterDoc = () => state.texts.get(`${state.book}:${state.chapter}`) || { name: '', blocks: [] };
   const verseText = v => (chapterDoc().blocks.find(x => x.t === 'v' && x.n === v) || {}).text || '';
+  // Posición de un bloque (versículo o título) en el capítulo; withTargets conserva el orden original
+  const blockIndex = (v, tg) => withTargets(chapterDoc().blocks).findIndex(x => x.v === v && x.tg === tg);
+  const blockText = (v, tg) => { const i = blockIndex(v, tg); return i < 0 ? '' : chapterDoc().blocks[i].text; };
 
   async function renderChapter() {
     const { book: b, chapter: c } = state;
@@ -419,23 +422,23 @@
     el.classList.add('active');
     const has = !!commentOf(v, tg);
     const commentBtn = `<button class="act" data-act="comment">${ICON.comment}${has ? 'Editar comentario' : 'Añadir comentario'}</button>`;
-    const n = (state.postsByRef.get(key(state.book, state.chapter, v, '')) || []).length;
+    const n = (state.postsByRef.get(key(state.book, state.chapter, v, tg)) || []).length;
+    const canMark = !tg || chapterDoc().blocks.some(x => x.t === 'v' && x.n === v);   // un título marca el versículo que le sigue
     const box = document.createElement('div');
     box.className = 'vactions';
     box.innerHTML = `
       <div class="actions">
         ${commentBtn}
         ${has ? `<button class="act act-danger" data-act="delete">${ICON.trash}Eliminar comentario</button>` : ''}
-        ${tg ? '' : `
-        <button class="act${isMarked(v) ? ' marked' : ''}" data-act="mark">${ICON.ribbon}${isMarked(v) ? 'Quitar marca' : 'Marcar aquí'}</button>
+        ${canMark ? `<button class="act${isMarked(v) ? ' marked' : ''}" data-act="mark">${ICON.ribbon}${isMarked(v) ? 'Quitar marca' : 'Marcar aquí'}</button>` : ''}
         <button class="act" data-act="edit-text">${ICON.text}Editar texto</button>
         <button class="act" data-act="share">${ICON.share}Compartir</button>
-        <button class="act" data-act="forum">${ICON.forum}Discusión${n ? ` <span class="act-count">${n}</span>` : ''}</button>`}
+        <button class="act" data-act="forum">${ICON.forum}Discusión${n ? ` <span class="act-count">${n}</span>` : ''}</button>
       </div>
       <div class="slot"></div>`;
     el.appendChild(box);
     if (mode === 'comment') showCommentForm(box);
-    if (mode === 'forum') showForum(box, v);
+    if (mode === 'forum') showForum(box, v, tg);
   }
   const activeEl = () => document.getElementById(state.active);
 
@@ -500,11 +503,11 @@
 
   // Editar el texto de un solo versículo
   function showTextForm(box) {
-    const { v } = infoOf(activeEl());
+    const { v, tg } = infoOf(activeEl());
     box.querySelector('.slot').innerHTML = `
       <div class="form">
-        <textarea class="ttext grow" aria-label="Texto del versículo">${esc(verseText(v))}</textarea>
-        <p class="form-hint">Si aquí dentro hay varios versículos unidos, sepáralos en «Editar capítulo», al pie de la página.</p>
+        <textarea class="ttext grow" aria-label="${tg ? 'Texto del título' : 'Texto del versículo'}">${esc(blockText(v, tg))}</textarea>
+        <p class="form-hint">${tg ? 'Texto del título.' : 'Si aquí dentro hay varios versículos unidos, sepáralos en «Editar capítulo», al pie de la página. Puede quedar vacío: se verá solo el número.'}</p>
         <div class="form-row">
           <button class="btn ghost" data-act="close">Cerrar</button>
           <button class="btn primary" data-act="save-text">Guardar texto</button>
@@ -513,13 +516,13 @@
     editBelowVerse(box.querySelector('textarea'));
   }
   async function saveText(box) {
-    const el = activeEl(); const { v } = infoOf(el);
-    const text = box.querySelector('.ttext').value.trim();
-    if (!text) return toast('El texto no puede quedar vacío');
+    const el = activeEl(); const { v, tg } = infoOf(el);
+    const text = box.querySelector('.ttext').value.replace(/\s+/g, ' ').trim();
+    if (!text && tg) return toast('El título no puede quedar vacío');
     try {
-      const upd = await api('PUT', `/api/text/${state.book}/${state.chapter}/${v}`, { text });
-      const verse = chapterDoc().blocks.find(x => x.t === 'v' && x.n === v); if (verse) verse.text = upd.text;
-      el.querySelector('.vtext').textContent = upd.text;
+      const upd = await api('PUT', `/api/text/${state.book}/${state.chapter}/${v}`, { text, target: tg });
+      const i = blockIndex(v, tg); if (i >= 0) chapterDoc().blocks[i].text = upd.text;
+      el.querySelector(tg ? '.btext' : '.vtext').textContent = upd.text;
       closeActions(); toast('Texto guardado');
     } catch (e) { toast('No se pudo guardar: ' + e.message); }
   }
@@ -534,11 +537,11 @@
         <div class="post-text">${esc(p.text)}</div>
       </div>`).join('');
   }
-  function showForum(box, v) {
-    const list = state.postsByRef.get(key(state.book, state.chapter, v, '')) || [];
+  function showForum(box, v, tg = '') {
+    const list = state.postsByRef.get(key(state.book, state.chapter, v, tg)) || [];
     box.querySelector('.slot').innerHTML = `
       <div class="forum">
-        <div class="forum-title">Discusión · ${esc(refLabel(state.book, state.chapter, v))}
+        <div class="forum-title">Discusión · ${tg ? esc(blockText(v, tg)) : esc(refLabel(state.book, state.chapter, v))}
           ${list.length ? '<button class="forum-del" data-act="del-forum">Eliminar discusión</button>' : ''}</div>
         <div class="posts">${postsHtml(list)}</div>
         <div class="form">
@@ -564,26 +567,26 @@
     }
     return false;
   }
-  async function deletePosts(v, id) {
-    if (!confirm(id ? '¿Eliminar este mensaje?' : '¿Eliminar toda la discusión de este versículo?')) return;
+  async function deletePosts(v, id, tg = '') {
+    if (!confirm(id ? '¿Eliminar este mensaje?' : `¿Eliminar toda la discusión de este ${tg ? 'título' : 'versículo'}?`)) return;
     try {
-      const ok = await ownerFetch('DELETE', id ? `/api/posts/${id}` : `/api/posts?book=${state.book}&chapter=${state.chapter}&verse=${v}`);
+      const ok = await ownerFetch('DELETE', id ? `/api/posts/${id}` : `/api/posts?book=${state.book}&chapter=${state.chapter}&verse=${v}&target=${tg}`);
       if (!ok) return;
-      state.posts = state.posts.filter(p => id ? p.id !== id : !(p.book === state.book && p.chapter === state.chapter && p.verse === v));
+      state.posts = state.posts.filter(p => id ? p.id !== id : !(p.book === state.book && p.chapter === state.chapter && p.verse === v && (p.target || '') === tg));
       indexPosts(); renderForumIndex();
       openActions(state.active, 'forum');
       toast(id ? 'Mensaje eliminado' : 'Discusión eliminada');
     } catch (e) { toast('No se pudo eliminar: ' + e.message); }
   }
   async function publish(box) {
-    const el = activeEl(); const { v } = infoOf(el);
+    const el = activeEl(); const { v, tg } = infoOf(el);
     const name = box.querySelector('.pname').value.trim();
     const text = box.querySelector('.ptext').value.trim();
     if (!name) return toast('Escribe tu nombre');
     if (!text) return toast('Escribe un mensaje');
     const btn = box.querySelector('[data-act="post"]'); btn.disabled = true;
     try {
-      state.posts.push(await api('POST', '/api/posts', { book: state.book, chapter: state.chapter, verse: v, name, text }));
+      state.posts.push(await api('POST', '/api/posts', { book: state.book, chapter: state.chapter, verse: v, target: tg, name, text }));
       store.set('name', name);
       indexPosts(); renderForumIndex();
       openActions(el.id, 'forum');
@@ -594,14 +597,25 @@
     }
   }
 
-  async function share(v) {
-    const ref = refLabel(state.book, state.chapter, v);
+  async function share(v, tg = '') {
+    let ref = refLabel(state.book, state.chapter, v);
     const url = `${location.origin}/#/${state.book}/${state.chapter}/${v}`;
-    const text = `«${verseText(v)}»\n— ${ref}`;
+    let text = `«${verseText(v)}»\n— ${ref}`;
+    if (tg) {
+      // el título y los versículos que abarca (hasta el siguiente título o división)
+      const list = withTargets(chapterDoc().blocks), i = blockIndex(v, tg), verses = [];
+      let j = i + 1;
+      while (j < list.length && list[j].t !== 'v') j++;   // otros títulos pegados (p. ej. división + subtítulo)
+      for (; j < list.length && list[j].t === 'v'; j++) verses.push(list[j]);
+      const topic = isTopic(state.book);
+      const body = verses.map(x => topic ? x.text : `${x.n} ${x.text}`.trim()).join('\n');
+      if (verses.length && !topic) ref = `${bookOf(state.book).short} ${state.chapter}:${verses[0].n}${verses.length > 1 ? '-' + verses[verses.length - 1].n : ''}`;
+      text = `${list[i].text}\n\n${body}${body ? '\n' : ''}— ${ref}`;
+    }
     try {
       if (navigator.share) { await navigator.share({ title: ref, text, url }); return; }
       await navigator.clipboard.writeText(`${text}\n${url}`);
-      toast('Versículo copiado al portapapeles');
+      toast(tg ? 'Texto copiado al portapapeles' : 'Versículo copiado al portapapeles');
     } catch (e) {
       if (e && e.name === 'AbortError') return;
       prompt('Copia el texto para compartir:', `${text}\n${url}`);
@@ -620,19 +634,35 @@
   // solo para clics que vienen de un toque reciente (con ratón o teclado, siempre vale)
   const realTap = () => Date.now() - tap.at > 1500 || (!tap.moved && Math.abs(window.scrollY - tap.sy) < 4);
 
+  // ¿Hay un cuadro de texto abierto con algo que se perdería? (comentario o texto: siempre; discusión: si hay algo escrito)
+  function writingNow() {
+    const el = state.active && document.getElementById(state.active);
+    if (!el) return false;
+    if (el.querySelector('.slot .ctext, .slot .ttext')) return true;
+    const p = el.querySelector('.slot .ptext');
+    return !!(p && p.value.trim());
+  }
+  let hintAt = 0;
+  function hintClose() {
+    if (Date.now() - hintAt < 2500) return;
+    hintAt = Date.now(); toast('Estás editando: pulsa «Guardar» o «Cerrar»');
+  }
   $('#verses').addEventListener('click', e => {
     if (e.target.closest('[data-act="add-text"]')) { openEditor(); return; }
     const mi = e.target.closest('.mention-item');
     if (mi) { gotoRef(mi.dataset.goto); return; }
     const el = e.target.closest('.block'); if (!el) return;
     const box = e.target.closest('.vactions');
+    // Con un texto a medio escribir, pulsar fuera no cierra nada (se perderían los cambios):
+    // solo se sale con «Cerrar» o «Guardar»
+    if (writingNow() && !(box && el.id === state.active)) { hintClose(); return; }
     if (!box) { if (realTap()) state.active === el.id ? closeActions() : openActions(el.id); return; }
     const btn = e.target.closest('[data-act]'); if (!btn) return;
-    const { v } = infoOf(el);
+    const { v, tg } = infoOf(el);
     const act = btn.dataset.act;
     if (act === 'comment') showCommentForm(box);
-    else if (act === 'forum') showForum(box, v);
-    else if (act === 'share') share(v);
+    else if (act === 'forum') showForum(box, v, tg);
+    else if (act === 'share') share(v, tg);
     else if (act === 'mark') toggleMark(v);
     else if (act === 'edit-text') showTextForm(box);
     else if (act === 'close') closeActions();
@@ -640,8 +670,8 @@
     else if (act === 'save-text') saveText(box);
     else if (act === 'delete') deleteComment();
     else if (act === 'post') publish(box);
-    else if (act === 'del-post') deletePosts(v, btn.dataset.id);
-    else if (act === 'del-forum') deletePosts(v, null);
+    else if (act === 'del-post') deletePosts(v, btn.dataset.id, tg);
+    else if (act === 'del-forum') deletePosts(v, null, tg);
   });
   $('#verses').addEventListener('keydown', e => {
     if ((e.key === 'Enter' || e.key === ' ') && e.target.classList.contains('block')) {
@@ -762,8 +792,8 @@
     let html = `Se detectan ${parts.join(', ')}.`;
     if (gaps.length) html += `<br>Faltan los números: ${gaps.slice(0, 15).join(', ')}${gaps.length > 15 ? '…' : ''}.`;
     if (joined.length) html += `<br>Puede que estén unidos al siguiente: ${joined.join(', ')}. Pon el número siguiente al principio de una línea nueva.`;
-    if (empty.length) html += `<br>Versículos sin texto: ${empty.join(', ')}.`;
-    st.className = 'editor-status' + (empty.length ? ' warn' : (gaps.length || joined.length) ? ' info' : '');
+    if (empty.length) html += `<br>Versículos sin texto (se verá solo el número): ${empty.join(', ')}.`;
+    st.className = 'editor-status' + ((empty.length || gaps.length || joined.length) ? ' info' : '');
     st.innerHTML = html;
     return blocks;
   }
@@ -783,7 +813,6 @@
   function closeEditor() { $('#editorModal').hidden = true; unlockScroll('editor'); }
   async function saveEditor() {
     const blocks = editorStatus();
-    if (blocks.some(b => b.t === 'v' && !b.text)) return toast('Hay versículos sin texto. Revisa la numeración.');
     // Tema: si cambia el nombre, se renombra (y se actualizan sus menciones)
     if (editingTopic()) {
       const book = bookOf(state.book), title = $('#editorName').value.trim();
@@ -1308,14 +1337,19 @@
         for (const raw of paras) {
           const t = raw.trim();
           if (!t) { gap = true; continue; }
-          if (gap) { y += 5; gap = false; }
+          const sep = gap; if (gap) { y += 5; gap = false; }
           const bullet = t.match(/^([•·\-–—*])\s+(.*)$/);
           const heading = !bullet && t.length <= 90 && (/^\d+[.)]\s+\S/.test(t) || /^\[.*\]$/.test(t)) && !/[.;,]$/.test(t);
           font(heading ? 'bold' : 'italic', heading ? 10.5 : 10.5);
           const ind = bullet ? 12 : 0;
           const lines = wrap(bullet ? bullet[2] : t, CWC - ind, CWC - ind);
           for (let i = 0; i < lines.length; i++) {
+            const page = pdf.getCurrentPageInfo().pageNumber;
             ensure(LH); color(heading ? DEEP : SOFT);
+            // la línea dorada sigue sin cortes entre párrafos del mismo comentario
+            if (i === 0 && sep && pdf.getCurrentPageInfo().pageNumber === page) {
+              pdf.setDrawColor(...GOLD); pdf.setLineWidth(1.5); pdf.line(M + 12, y - 10.5 - 5.5, M + 12, y - 10.5);
+            }
             if (bullet && i === 0) pdf.text('•', X, y);
             pdf.text(lines[i], X + ind, y);
             bar(); y += LH;
@@ -1343,6 +1377,7 @@
         font('bold', 7.5); const nw = num ? pdf.getTextWidth(num) + 4 : 0;
         font('normal', 11.5);
         const lines = wrap(x.text, CW - nw, CW);
+        if (!lines.length) lines.push('');   // versículo vacío: solo el número
         for (let i = 0; i < lines.length; i++) {
           ensure(16.5);
           if (i === 0 && num) { font('bold', 7.5); color(GOLD); pdf.text(num, M, y - 3.5); font('normal', 11.5); }
@@ -1551,7 +1586,7 @@
   const renderForumIndex = makeIndex({
     el: $('#forumIndex'), countEl: $('#forumTotal'), byRef: () => state.postsByRef,
     emptyText: 'Aún no hay discusiones. Pulsa un versículo y elige «Discusión» para empezar una.',
-    refLabelText: (r, list) => `${isTopic(r.b) ? 'Párrafo' : `Versículo ${r.c}:${r.v}`}<span class="count">${list.length} mensaje${list.length > 1 ? 's' : ''}</span>`,
+    refLabelText: (r, list, blk) => `${r.tg ? `${isTopic(r.b) ? 'Subtítulo' : `Subtítulo · cap. ${r.c}`}${blk ? `<span class="idx-sub">${esc(blk.text)}</span>` : ''}` : isTopic(r.b) ? 'Párrafo' : `Versículo ${r.c}:${r.v}`}<span class="count">${list.length} mensaje${list.length > 1 ? 's' : ''}</span>`,
     body: list => {
       const last = list[list.length - 1];
       return `<p class="idx-last">Último mensaje de <b>${esc(last.name)}</b> · ${fmtDate(last.createdAt)}</p>`;
