@@ -14,6 +14,7 @@
     ribbon: '<svg viewBox="0 0 24 24" class="ribbon-ico"><path d="M7 1h10v22l-5-5.5L7 23z"/></svg>',
     trash: '<svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>',
     forum: '<svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>',
+    star: '<svg viewBox="0 0 24 24" class="star-ico"><path d="M12 2.8l2.8 5.8 6.3.9-4.6 4.4 1.1 6.3L12 17.2l-5.6 3 1.1-6.3L2.9 9.5l6.3-.9z"/></svg>',
   };
   const ROMAN = /^\s*(?:[IVX]{1,5})\.\s+\S/;   // «I. …», «II. …»: divisiones del propio texto
 
@@ -24,6 +25,7 @@
     summary: {},            // "libro:cap" -> { name, verses: [n…], targets: ["5:t0"…] }
     comments: [], byRef: new Map(),
     posts: [], postsByRef: new Map(),
+    favorites: [],          // [{ book, chapter, verse, target }] versículos o títulos con estrella
     book: 0, chapter: 1,
     active: null,           // id del elemento abierto («v12», «t5-0»)
     pendingOpen: null,      // { id, mode } para abrir tras navegar
@@ -114,8 +116,10 @@
   const indexComments = () => { state.byRef = group(state.comments); };
   const indexPosts = () => { state.postsByRef = group(state.posts); };
   async function loadAll() {
-    const [c, p, bm, sm, tp] = await Promise.allSettled([
-      api('GET', '/api/comments'), api('GET', '/api/posts'), api('GET', '/api/bookmark'), api('GET', '/api/text-summary'), api('GET', '/api/topics')]);
+    const [c, p, bm, sm, tp, fv] = await Promise.allSettled([
+      api('GET', '/api/comments'), api('GET', '/api/posts'), api('GET', '/api/bookmark'), api('GET', '/api/text-summary'), api('GET', '/api/topics'),
+      api('GET', '/api/favorites')]);
+    state.favorites = fv.status === 'fulfilled' ? fv.value : state.favorites;
     state.topics = tp.status === 'fulfilled' ? tp.value : state.topics;
     state.comments = c.status === 'fulfilled' ? c.value : [];
     state.posts = p.status === 'fulfilled' ? p.value : [];
@@ -314,21 +318,34 @@
     return (limit ? list.slice(0, limit) : list).map(x => {
       if (x.t === 'v') return `
       <section class="verse block${book.topic ? ' para' : ''}" id="v${x.n}" data-v="${x.n}" data-tg="" tabindex="0" aria-label="${book.topic ? 'Párrafo' : 'Versículo ' + x.n}">
-        ${ribbonHtml(b, c, x.n)}${book.topic ? '' : `<span class="vnum">${x.n}</span>`}<span class="vtext">${esc(x.text)}</span>${extrasHtml(b, c, x.n, '')}
+        ${marksHtml(b, c, x.n, '')}${book.topic ? '' : `<span class="vnum">${x.n}</span>`}<span class="vtext">${esc(x.text)}</span>${extrasHtml(b, c, x.n, '')}
       </section>`;
       const cls = x.t === 'd' ? 'division' : 'section-title';
       return `
       <div class="${cls} block" id="t${x.v}-${x.tg.slice(1)}" data-v="${x.v}" data-tg="${x.tg}" tabindex="0">
-        <span class="btext">${esc(x.text)}</span>${extrasHtml(b, c, x.v, x.tg)}
+        ${marksHtml(b, c, x.v, x.tg)}<span class="btext">${esc(x.text)}</span>${extrasHtml(b, c, x.v, x.tg)}
       </div>`;
     }).join('');
   }
-  // Punto en la esquina + comentario (oculto hasta pulsar)
+  // Iconos de la esquina (arriba a la derecha): comentario, favorito y «Seguir leyendo».
+  // Flotan a la derecha: si la primera línea no cabe, el texto sigue por debajo.
+  const isFav = (b, c, v, tg) => state.favorites.some(f => f.book === b && f.chapter === c && f.verse === v && (f.target || '') === (tg || ''));
+  function marksHtml(b, c, v, tg) {
+    const has = (state.byRef.get(key(b, c, v, tg)) || []).length > 0, fav = isFav(b, c, v, tg);
+    const bm = state.bookmark, mk = !tg && !!bm && bm.book === b && bm.chapter === c && bm.verse === v;
+    if (!has && !fav && !mk) return '';
+    return `<span class="marks">${has ? `<span class="mk mk-comment" title="Tiene comentario">${ICON.comment}</span>` : ''}${fav ? `<span class="mk mk-star" title="Favorito">${ICON.star}</span>` : ''}${mk ? `<span class="mk mk-ribbon" title="Seguir leyendo aquí">${ICON.ribbon}</span>` : ''}</span>`;
+  }
+  function refreshMarks(el) {
+    const { v, tg } = infoOf(el);
+    el.querySelectorAll(':scope > .marks, :scope > .dot, :scope > .vribbon').forEach(x => x.remove());
+    el.insertAdjacentHTML('afterbegin', marksHtml(state.book, state.chapter, v, tg));
+  }
+  // Comentario (oculto hasta pulsar)
   function extrasHtml(b, c, v, tg) {
     const list = state.byRef.get(key(b, c, v, tg)) || [];
     if (!list.length) return '';
-    return `<span class="dot" title="Tiene comentario"></span>
-      <div class="vcomment">${list.map(cm => `<p>${mentionHtml(cm.text)}</p>`).join('')}</div>`;
+    return `<div class="vcomment">${list.map(cm => `<p>${mentionHtml(cm.text)}</p>`).join('')}</div>`;
   }
   // Apartado «Menciones» de un tema: comentarios que lo mencionan con «/[Tema]»
   function mentionsHtml(book) {
@@ -353,7 +370,8 @@
   const infoOf = el => ({ v: +el.dataset.v, tg: el.dataset.tg || '' });
   function refreshExtras(el) {
     const { v, tg } = infoOf(el);
-    el.querySelectorAll(':scope > .dot, :scope > .vcomment').forEach(x => x.remove());
+    refreshMarks(el);
+    el.querySelectorAll(':scope > .vcomment').forEach(x => x.remove());
     const actions = el.querySelector('.vactions');
     const tmp = document.createElement('div');
     tmp.innerHTML = extrasHtml(state.book, state.chapter, v, tg);
@@ -363,22 +381,27 @@
   const isMarked = v => { const bm = state.bookmark; return !!bm && bm.book === state.book && bm.chapter === state.chapter && bm.verse === v; };
 
   // ---------- Marcapáginas «Seguir leyendo» ----------
-  function ribbonHtml(b, c, v) {
-    const bm = state.bookmark;
-    return bm && bm.book === b && bm.chapter === c && bm.verse === v
-      ? `<span class="vribbon" title="Seguir leyendo aquí">${ICON.ribbon}</span>` : '';
-  }
+  // Vuelve a dibujar los iconos de todos los versículos y títulos (marca, favoritos) y las listas del menú
   function refreshRibbons() {
-    document.querySelectorAll('.vribbon').forEach(x => x.remove());
-    const bm = state.bookmark;
-    if (bm && bm.book === state.book && bm.chapter === state.chapter)
-      document.getElementById(`v${bm.verse}`)?.insertAdjacentHTML('afterbegin', ribbonHtml(bm.book, bm.chapter, bm.verse));
-    renderContinue();
+    document.querySelectorAll('#verses .block').forEach(refreshMarks);
+    renderContinue(); renderFavorites();
   }
   function renderContinue() {
     const bm = state.bookmark;
     $('#continueBtn').disabled = !bm || !bookOf(bm.book);
     $('#continueRef').textContent = bm && bookOf(bm.book) ? refLabel(bm.book, bm.chapter, bm.verse) : 'Aún no has marcado ningún versículo';
+  }
+  async function toggleFav(el, v, tg) {
+    const on = isFav(state.book, state.chapter, v, tg);
+    const q = { book: state.book, chapter: state.chapter, verse: v, target: tg };
+    try {
+      state.favorites = on
+        ? await api('DELETE', `/api/favorites?book=${q.book}&chapter=${q.chapter}&verse=${v}&target=${tg}`)
+        : await api('POST', '/api/favorites', q);
+      refreshMarks(el); renderFavorites();
+      openActions(el.id);   // sigue abierto, con el botón actualizado
+      toast(on ? 'Quitado de favoritos' : 'Añadido a favoritos');
+    } catch (e) { toast('No se pudo guardar: ' + e.message); }
   }
   async function toggleMark(v) {
     try {
@@ -431,6 +454,7 @@
         ${commentBtn}
         ${has ? `<button class="act act-danger" data-act="delete">${ICON.trash}Eliminar comentario</button>` : ''}
         ${canMark ? `<button class="act${isMarked(v) ? ' marked' : ''}" data-act="mark">${ICON.ribbon}${isMarked(v) ? 'Quitar marca' : 'Marcar aquí'}</button>` : ''}
+        <button class="act${isFav(state.book, state.chapter, v, tg) ? ' faved' : ''}" data-act="fav">${ICON.star}${isFav(state.book, state.chapter, v, tg) ? 'Quitar de favoritos' : 'Favorito'}</button>
         <button class="act" data-act="edit-text">${ICON.text}Editar texto</button>
         <button class="act" data-act="share">${ICON.share}Compartir</button>
         <button class="act" data-act="forum">${ICON.forum}Discusión${n ? ` <span class="act-count">${n}</span>` : ''}</button>
@@ -664,6 +688,7 @@
     else if (act === 'forum') showForum(box, v, tg);
     else if (act === 'share') share(v, tg);
     else if (act === 'mark') toggleMark(v);
+    else if (act === 'fav') toggleFav(el, v, tg);
     else if (act === 'edit-text') showTextForm(box);
     else if (act === 'close') closeActions();
     else if (act === 'save') saveComment(box);
@@ -1477,6 +1502,30 @@
         }).join('')}</div>` : ''}`;
     }).join('');
   }
+  // ---------- Favoritos en el menú ----------
+  const favLoading = new Set();
+  function renderFavorites() {
+    const box = $('#favList'); if (!box) return;
+    const list = state.favorites.filter(f => bookOf(f.book))
+      .sort((a, b) => a.book - b.book || a.chapter - b.chapter || a.verse - b.verse || (a.target || '').localeCompare(b.target || ''));
+    $('#favTotal').textContent = list.length;
+    box.innerHTML = list.length ? list.map(f => {
+      const book = bookOf(f.book), doc = state.texts.get(`${f.book}:${f.chapter}`);
+      let text = '';
+      if (doc) { const x = withTargets(doc.blocks).find(y => y.v === f.verse && y.tg === (f.target || '')); text = x ? x.text : ''; }
+      else if (!favLoading.has(`${f.book}:${f.chapter}`)) {
+        favLoading.add(`${f.book}:${f.chapter}`);
+        loadChapter(f.book, f.chapter).then(renderFavorites).catch(() => {});
+      }
+      const label = f.target ? `${book.topic ? book.name : `${book.short} ${f.chapter}`} · título` : book.topic ? book.name : refLabel(f.book, f.chapter, f.verse);
+      return `<button class="fav-row" data-fav="${f.book}:${f.chapter}:${f.verse}:${f.target || ''}">
+        <span class="fav-ref">${ICON.star}${esc(label)}</span>${text ? `<span class="fav-text">${esc(text.length > 110 ? text.slice(0, 110) + '…' : text)}</span>` : ''}</button>`;
+    }).join('') : '<div class="empty">Aún no hay favoritos. Pulsa un versículo y elige «Favorito».</div>';
+  }
+  $('#favList').addEventListener('click', e => {
+    const b = e.target.closest('[data-fav]'); if (!b) return;
+    closeDrawer(); gotoRef(b.dataset.fav, null);
+  });
   function renderTopicList() {
     $('#topicTotal').textContent = state.topics.length;
     $('#topicList').innerHTML = state.topics.length ? [...state.topics].sort(byTitle).map(t => {

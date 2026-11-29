@@ -345,6 +345,15 @@ app.get('/api/backup.xlsx', requirePin, wrap(async (req, res) => {
     sobre: p.target ? `Subtítulo: ${targetText.get(`${p.book}:${p.chapter}:${p.verse}:${p.target}`) || `(antes del v. ${p.verse})`}` : 'Versículo',
     nombre: p.name, texto: p.text, fecha: fmt(p.createdAt),
   })));
+  sheet('Favoritos', [
+    { header: 'Libro', key: 'libro', width: 24 }, { header: 'Capítulo', key: 'capitulo', width: 10 },
+    { header: 'Versículo', key: 'vers', width: 10 }, { header: 'Texto', key: 'texto', width: 90 },
+    { header: 'Marcado', key: 'fecha', width: 18, style: { numFmt: 'dd/mm/yyyy hh:mm' } },
+  ], ((await store.getSetting('favorites')) || []).map(f => ({
+    libro: bookName(f.book), capitulo: f.chapter, vers: f.target ? null : f.verse,
+    texto: (f.target ? targetText.get(`${f.book}:${f.chapter}:${f.verse}:${f.target}`) : verseText.get(`${f.book}:${f.chapter}:${f.verse}`)) || '(texto ya no existe)',
+    fecha: fmt(f.savedAt),
+  })));
   const bm = await store.getSetting('bookmark');
   sheet('Marca', [
     { header: 'Libro', key: 'libro', width: 24 }, { header: 'Capítulo', key: 'capitulo', width: 10 },
@@ -457,6 +466,26 @@ app.put('/api/bookmark', wrap(async (req, res) => {
   res.json(bm);
 }));
 app.delete('/api/bookmark', wrap(async (req, res) => { await store.deleteSetting('bookmark'); res.status(204).end(); }));
+
+// ---------- Favoritos (versículos o títulos marcados con estrella) ----------
+function favRef(src) {
+  const book = Number(src.book), chapter = Number(src.chapter), verse = Number(src.verse), target = String(src.target || '');
+  if (!validRef(book, chapter, verse) || (target && !/^t\d{1,2}$/.test(target))) return null;
+  return { book, chapter, verse, target };
+}
+const sameFav = (a, b) => a.book === b.book && a.chapter === b.chapter && a.verse === b.verse && (a.target || '') === (b.target || '');
+app.get('/api/favorites', wrap(async (req, res) => res.json((await store.getSetting('favorites')) || [])));
+app.post('/api/favorites', wrap(async (req, res) => {
+  const f = favRef(req.body); if (!f) return res.status(400).json({ error: 'Referencia no válida' });
+  const list = (await store.getSetting('favorites')) || [];
+  if (!list.some(x => sameFav(x, f))) list.push({ ...f, savedAt: new Date().toISOString() });
+  await store.setSetting('favorites', list); res.json(list);
+}));
+app.delete('/api/favorites', wrap(async (req, res) => {
+  const f = favRef(req.query); if (!f) return res.status(400).json({ error: 'Referencia no válida' });
+  const list = ((await store.getSetting('favorites')) || []).filter(x => !sameFav(x, f));
+  await store.setSetting('favorites', list); res.json(list);
+}));
 
 // ---------- Texto de los libros (lo escribe el propietario) ----------
 function cleanBlocks(list) {

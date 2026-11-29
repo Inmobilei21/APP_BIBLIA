@@ -1,6 +1,16 @@
 {
   "versions": [
     {
+      "version": "4.17",
+      "date": "2026-11-29",
+      "changes": [
+        "En lugar del punto, los versículos y títulos con comentario muestran el icono del comentario arriba a la derecha.",
+        "Favoritos: nueva opción «Favorito» (estrella). Los favoritos llevan una estrella junto al icono del comentario y aparecen en el menú, en «V. Favoritos».",
+        "La cinta roja de «Seguir leyendo» aparece también arriba a la derecha, junto al comentario y la estrella.",
+        "Si los iconos no dejan sitio en la primera línea, el texto sigue por debajo."
+      ]
+    },
+    {
       "version": "4.16",
       "date": "2026-11-28",
       "changes": [

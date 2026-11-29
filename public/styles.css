@@ -648,3 +648,20 @@ html[data-theme="dark"] .curl-flap-wrap { filter: drop-shadow(0 0 10px rgba(0, 0
 /* El desplazamiento vertical lo hace siempre el navegador; los gestos horizontales (pasar página,
    cerrar el menú) los recibe la app sin que la página se mueva de lado. */
 #reader, .drawer { touch-action: pan-y pinch-zoom; }
+
+/* ---------- v4.17: iconos en la esquina (comentario, favorito, marca) y favoritos ---------- */
+.verse { padding-right: 12px; }
+.section-title, .division { padding-right: 12px; }
+.marks { float: right; display: inline-flex; align-items: center; gap: 7px; margin: 6px 0 0 10px; line-height: 1; }
+.mk { display: block; }
+.mk svg { display: block; width: 15px; height: 15px; stroke: var(--gold); fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.mk-ribbon svg { width: 11px; height: 17px; fill: var(--ribbon); stroke: none; }
+.section-title .marks, .division .marks { margin-top: 3px; }
+.act .star-ico { fill: none; }
+.act.faved .star-ico { fill: var(--gold); stroke: var(--gold); }
+@media print { body.print-chapter .marks { display: none !important; } }
+.fav-row { width: 100%; display: block; text-align: left; border: 0; background: transparent; padding: 8px 10px; border-radius: 8px; color: var(--ink); }
+.fav-row:hover { background: var(--gold-pale); }
+.fav-ref { display: flex; align-items: center; gap: 6px; font-size: 15px; font-weight: 600; color: var(--gold-deep); }
+.fav-ref svg { width: 14px; height: 14px; fill: var(--gold); stroke: var(--gold); stroke-width: 2; stroke-linejoin: round; flex-shrink: 0; }
+.fav-text { display: block; font-size: 14px; color: var(--ink-soft); margin-top: 2px; line-height: 1.4; }
